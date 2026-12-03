@@ -57,3 +57,33 @@ becomes visible only when it is complete.
 - Platform owner (me): runs the Ubuntu environment, worker, store and
   configuration.
 - AWS: operates the managed services under the shared-responsibility model.
+
+
+## 2. Actions, roles and communication
+
+### 2.1 Role-action matrix
+
+| Action | Night operator | Reviewer | Auditor | System (API + worker) |
+|---|---|---|---|---|
+| Submit a batch | Allowed (own team) | Denied | Denied | Denied |
+| Retry a batch | Allowed (own team) | Denied | Denied | Denied |
+| Check batch status | Allowed (own team) | Denied | Allowed (all teams) | Denied |
+| Read a report | Allowed (own team) | Allowed (all teams) | Allowed (all teams) | Denied |
+| Acknowledge a report | Denied | Allowed (all teams) | Denied | Denied |
+| Read audit events | Denied | Denied | Allowed (all teams) | Denied |
+| Publish a report | Denied | Denied | Denied | Allowed |
+| Write audit events | Denied | Denied | Denied | Allowed |
+
+### 2.2 What each permission covers
+- Night operator: only batches whose `team_id` matches their own team.
+- Reviewer: reports of all teams. Reads the alerts and signs off. An
+  acknowledgement applies to one report, `(team_id, batch_id)`, and a repeated
+  sign-off leaves one acknowledgement.
+- Auditor: read-only, all teams. Nobody can edit or delete original evidence.
+- System: acts on any batch, but only through the worker and API. Applies the
+  alert rule before publishing the report.
+
+### 2.3 Justified denial
+The night operator cannot acknowledge a report. The person who submits the
+data should not also sign it off. Otherwise a disputed sign-off could be
+self-approved, and the auditor could not trust it.
