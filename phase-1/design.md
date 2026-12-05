@@ -71,6 +71,7 @@ becomes visible only when it is complete.
 | Read a report | Allowed (own team) | Allowed (all teams) | Allowed (all teams) | Denied |
 | Acknowledge a report | Denied | Allowed (all teams) | Denied | Denied |
 | Read audit events | Denied | Denied | Allowed (all teams) | Denied |
+| Read original evidence | Denied | Denied | Allowed (all teams) | Denied |
 | Publish a report | Denied | Denied | Denied | Allowed |
 | Write audit events | Denied | Denied | Denied | Allowed |
 
@@ -87,3 +88,84 @@ becomes visible only when it is complete.
 The night operator cannot acknowledge a report. The person who submits the
 data should not also sign it off. Otherwise a disputed sign-off could be
 self-approved, and the auditor could not trust it.
+
+### 2.4 Interfaces
+
+| Action | Caller | Input | Endpoint | Protocol | Response / completion signal | Caller waits? |
+|---|---|---|---|---|---|---|
+| Submit a batch | Night operator | `team_id`, `batch_id`, readings (JSON) | `POST /teams/{team_id}/batches/{batch_id}` | HTTPS (REST) | `202` once stored (state `received`); `409` if the batch already exists | Only for the `202`, not for processing |
+| Retry a batch | Night operator | `team_id`, `batch_id` (no data) | `POST /teams/{team_id}/batches/{batch_id}/retry` | HTTPS (REST) | `202` if queued again; `200` if already published (report returned) or still being processed (ignored); `409` if rejected | Only for the response |
+| Check batch status | Night operator, auditor | `team_id`, `batch_id` | `GET /teams/{team_id}/batches/{batch_id}` | HTTPS (REST) | `200` with state and, if rejected, the diagnostic | Yes |
+| Read a report | Night operator, reviewer, auditor | `team_id`, `batch_id` | `GET /teams/{team_id}/batches/{batch_id}/report` | HTTPS (REST) | `200` with the report; `404` if not published | Yes |
+| Acknowledge a report | Reviewer | `team_id`, `batch_id` | `POST /teams/{team_id}/batches/{batch_id}/ack` | HTTPS (REST) | `201` first time; `200` if already acknowledged; `409` if not published yet | Yes |
+| Read audit events | Auditor | filters: `team_id`, `batch_id`, `from`, `to`, `limit` | `GET /audit-events` | HTTPS (REST) | `200` with a page of events | Yes |
+| Read original evidence | Auditor | `team_id`, `batch_id` | `GET /teams/{team_id}/batches/{batch_id}/evidence` | HTTPS (REST) | `200` with the original batch, unchanged; `404` if none | Yes |
+| Publish a report or reject a batch | Worker (system) | Stored batch | Store (database), internal | SQL over TCP (PostgreSQL) | One transaction committed: report plus state `published`, or diagnostic plus state `rejected` | No one waits |
+| Write audit events | API and worker (system) | Event fields (no raw readings) | Store (database), internal | SQL over TCP (PostgreSQL) | Row written in the same transaction as the action | No one waits |
+
+Any call can also return `401` (missing or invalid token) or `403` (role or team
+not allowed). Both are recorded as audit events with outcome `denied`.
+
+**Design decisions**
+- Submit only stores the batch and returns at once. Workers validate it later,
+  so the caller never waits for processing.
+- Several workers can run at once. A worker claims a batch with one atomic
+  step (`received` to `processing`) and a time-limited lease, so two workers
+  cannot process the same batch.
+- Retry reprocesses the stored batch and does not resend data. It is ignored
+  while the lease is valid; if the worker died and the lease expired, the batch
+  can be claimed again.
+- Four states: `received`, `processing`, `published`, `rejected`.
+- A rejected batch stays rejected with its diagnostic. A corrected batch is
+  submitted under a new `batch_id`.
+- Publishing is one transaction. A unique key `(team_id, batch_id)` and
+  "write only if absent" leave a single report even on retry.
+- A report can be acknowledged only after it is published. The acknowledgement
+  stores who and when.
+- Audit events are written in the same transaction as the action, and denied
+  attempts are recorded too.
+
+ ### 2.5 Audit trail
+
+**Who writes.** Only the system (API and worker) writes audit events, in the
+same transaction as the action. No user role can create, edit or delete them.
+The audit table accepts inserts only.
+
+**What is recorded.**
+
+| Action | Possible outcomes |
+|---|---|
+| Submit | `stored`, `duplicate` (batch already exists), `denied` |
+| Retry | `requeued`, `ignored` (still being processed), `already_published`, `refused` (rejected batch), `denied` |
+| Publish | `published` |
+| Reject | `rejected` (with a diagnostic code) |
+| Acknowledge | `created`, `repeated` (already acknowledged), `refused` (not published yet), `denied` |
+| Any other call (status, report, audit events, evidence) | `denied` |
+
+**Fields of each event.**
+
+| Field | Meaning |
+|---|---|
+| `event_id` | Unique ID of the event |
+| `occurred_at` | Time of the event (UTC) |
+| `team_id` | Team of the batch concerned |
+| `actor` | User ID of the caller, or `system:worker` |
+| `action` | One of the actions above |
+| `batch_id` | Batch concerned (its report has the same `team_id` and `batch_id`) |
+| `outcome` | One of the outcomes above |
+| `evidence_sha256` | Hash of the original batch, to prove it was not altered |
+
+**What is never stored.** Passwords, tokens, secrets and raw readings
+(`vibration_mm_s` values). A rejection stores only a diagnostic code and the
+`reading_id` involved, never the values. The actor is the user ID taken from
+the validated token, not the token itself.
+
+**Retention.** 12 months, the same period as the original 
+evidence, so no event is left without its source.
+
+**What the auditor can see.** All events of all teams, filtered by team, batch
+and dates, and the original batch through the evidence endpoint. The auditor
+cannot change anything. Example of a disputed sign-off: a denied attempt by a
+night operator, then the reviewer's sign-off (`created`), then a repeated click
+(`repeated`) are three separate events, so the history shows every attempt. 
+
