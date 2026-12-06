@@ -750,7 +750,17 @@ The unattended worker is not an API caller, so it has no HTTP result: its permis
 | C8 | Repeated sign-off | The report of C6, already acknowledged | The reviewer sends `POST .../ack` again | `200`; still one acknowledgement | `SELECT COUNT(*) FROM acknowledgements WHERE team_id = 'team-1' AND batch_id = 'shift-01'` returns 1; audit event `repeated` |
 | C9 | What the auditor can see | Auditor token | `GET /audit-events?team_id=team-1&batch_id=shift-01`, `GET .../evidence`, and an attempt to change or delete an event or the evidence | The events of C6 and C8 in order (`stored`, `published`, `denied`, `created`, `repeated`), each with time, team, actor, action, batch, outcome and `evidence_sha256`. The original batch is returned unchanged. Any attempt to change or delete is refused (`403`, or the method does not exist) | The events contain no tokens, passwords or reading values (a search for them finds nothing). The SHA-256 of the evidence returned equals `evidence_sha256` in the events |
 
-## 6. AI use
+## 6. Checkpoint
+
+**Date:** 6 December 2026
+
+- **Expectation:** the design would be consistent from the role matrix to the acceptance plan, using the supplied data.
+- **Observation:** a review found contradictions between sections (the AWS design in 3.3.2 differed from 3.5, and the CA was shown as called by the API in 3.6) and missing details (where roles and teams come from).
+- **Evidence:** sections 3.3.2, 3.5 and 3.6 were rewritten to match; the numbers in section 4 were checked against `08-multi-100000.json` (100 batches, 100,000 readings, 8,026 alerts).
+- **Decision:** MySQL on RDS behind a load balancer, with Fargate tasks and Cognito as token issuer in both environments.
+- **Next step:** do the Phase 2 lab and record real evidence.
+
+## 7. AI use
 
 AIAS Level 3 (AI collaboration).
 
