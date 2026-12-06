@@ -21,4 +21,4 @@ ports:
     protocol: TCP
     port: 4566
 endpoints:
-  - addresses: ["172.18.0.2"]
+- addresses: ["FLOCI_CONTAINER_IP"]
