@@ -22,37 +22,49 @@ Why do AWS CLI and kubectl use different ports on the same laptop? Because they 
 **Predict.** If the Service selector matched no Pods, what would you expect to find in its list of ready endpoints? I would expect its list of ready endpoints to be empty.
 
 | Check | What I observed |
-| --- | --- |
-| Deployment readiness and image tag | … |
-| Catalogue Service type, port and target port | … |
-| Pod labels and the Service selector that matched them | … |
-| Each ready Pod address and its matching Service endpoint address | … |
+|---|---|
+| Deployment readiness and image tag | The Deployment successfully rolled out with 2 ready replicas. Both Pods are running the `museum-catalogue:v1` image. |
+| Catalogue Service type, port and target port | The Service is of type `ClusterIP`, with ClusterIP `10.100.146.203`. It exposes port `80` and forwards traffic to the named container port `http` (8080). |
+| Pod labels and the Service selector that matched them | Both Pods have the label `app=catalogue`, which matches the Service selector `app=catalogue`. |
+| Each ready Pod address and its matching Service endpoint address | The two ready Pods have IP addresses `10.42.0.14` and `10.42.0.16`. The EndpointSlice contains both addresses, using port `8080`. |
 
 ## 3. Give the invited researcher access
 
-**Predict.** Who can create an account? Which address should receive the sign-in response, and which path should open next when the researcher starts from the PDF bookmark? …
+**Predict.** Who can create an account? Which address should receive the sign-in response, and which path should open next when the researcher starts from the PDF bookmark? Only an administrator can create accounts because the user pool is configured to allow administrator-created users only. The sign-in response should be sent to `http://127.0.0.1:18080/oauth2/callback`. After authentication, the researcher should be redirected to the original PDF path, `/objects/field-card.pdf`.
 
 | Check | What I observed |
 | --- | --- |
-| Pool invitation policy, guest status and action that made the account ready | … |
-| Registered client grant, scopes and callback | … |
-| Gate readiness and Service types for the gate and catalogue | … |
-| Direct PDF request in an empty profile, including the first response and sign-in path | … |
-| Incorrect password, including the outcome and whether the PDF was accessible | … |
-| Successful sign-in, including the callback path, final path and document status | … |
-| PDF response headers (`Content-Type`, `X-Catalogue-Release`) and one detail read from the field card | … |
+| Pool invitation policy, guest status and action that made the account ready | The user pool only allows administrators to create users (`InviteOnly: true`). The guest `museum-guest` is enabled and has status `CONFIRMED`. The `admin-set-user-password` command with the `--permanent` option made the account ready to sign in. |
+| Registered client grant, scopes and callback | The Cognito client uses the `code` authorization grant, the `openid` and `email` scopes, and the callback URL `http://127.0.0.1:18080/oauth2/callback`. |
+| Gate readiness and Service types for the gate and catalogue | The `museum-gate` Deployment successfully rolled out with 1 ready replica. Both `museum-gate` and `catalogue` are internal `ClusterIP` Services. The gate exposes port `8080`, while the catalogue exposes port `80`. |
+| Direct PDF request in an empty profile, including the first response and sign-in path | When requesting `/objects/field-card.pdf` from a fresh private browser profile, access was redirected to the sign-in page through Floci's Cognito authorization endpoint. |
+| Incorrect password, including the outcome and whether the PDF was accessible | The login attempt was rejected with the message `Incorrect username or password`. The PDF was not accessible with the incorrect credentials. |
+| Successful sign-in, including the callback path, final path and document status | After entering the correct credentials, authentication succeeded. The browser returned to `/oauth2/callback` and was redirected to `/objects/field-card.pdf`, which loaded successfully with HTTP status `200 OK`. |
+| PDF response headers (`Content-Type`, `X-Catalogue-Release`) and one detail read from the field card | The response contained `Content-Type: application/pdf` and `X-Catalogue-Release: v1`. The field card has catalogue number `Q.17.04`. It describes a surveyor who recorded water depths beside the inlet and marked two positions in red. |
 
-Which request did the browser send to Floci? Which request did the gate send from inside Kubernetes? Explain how the token issuer and the token exchange endpoint appear in your configuration. …
+Which request did the browser send to Floci? Which request did the gate send from inside Kubernetes? Explain how the token issuer and the token exchange endpoint appear in your configuration. The browser was redirected to Floci's authorization endpoint:
+
+`http://127.0.0.1:14566/cognito-idp/oauth2/authorize`
+
+The gate communicated with Floci internally through the Kubernetes Service `floci`. It sent the token exchange request to:
+
+`http://floci:4566/cognito-idp/oauth2/token`
+
+The token issuer was configured as `http://127.0.0.1:14566/us-east-1_70b3db0e5`. This identifies the provider that issued the token and is used to validate its origin. The gate also uses the internal JWKS endpoint at `http://floci:4566/us-east-1_70b3db0e5/.well-known/jwks.json` to retrieve the public keys needed to verify the token signature.
 
 ## 4. Publish and restore an edition
 
 | Stage | Predicted image and visitor outcomes | Observed Pod image and Deployment revision | Index edition and signed-in PDF status / release header | Fresh visitor status and destination path |
 | --- | --- | --- | --- | --- |
-| Initial release | … | … | … | … |
-| Update | … | … | … | … |
-| Rollback | … | … | … | … |
+| Initial release | `museum-catalogue:v1`. Signed-in visitors should see v1; fresh visitors should be redirected to sign in. | `museum-catalogue:v1`, Revision `1` | Index edition `v1`; PDF: `200 OK`, release header `v1` | Redirected to `http://127.0.0.1:14566/cognito-idp/login`, preserving `/objects/field-card.pdf` in the `state` parameter. |
+| Update | `museum-catalogue:v2`. Signed-in visitors should see v2; fresh visitors should be redirected to sign in. | `museum-catalogue:v2`, Revision `2` | Index edition `v2`; PDF: `200 OK`, release header `v2` | After clearing the Guest profile's site data, the direct PDF request redirected to the sign-in page. |
+| Rollback | `museum-catalogue:v1`. Signed-in visitors should see v1; fresh visitors should still be redirected to sign in. | `museum-catalogue:v1`, Revision `3` | Index edition `v1`; PDF: `200 OK`, release header `v1` | After clearing the Guest profile's site data, the direct PDF request redirected to the sign-in page. |
 
-Which visitor observation establishes that the earlier edition served the PDF again? Which observation establishes that the bookmark still required sign-in? If the first response after a rollout differed from a later one, describe both. …
+Which visitor observation establishes that the earlier edition served the PDF again? Which observation establishes that the bookmark still required sign-in? If the first response after a rollout differed from a later one, describe both. The signed-in visitor's PDF response with `X-Catalogue-Release: v1` confirms that the earlier edition was restored. The fresh visitor's redirect to the sign-in page confirms that the PDF still requires authentication, even after the rollback.
+
+During testing, the Guest profile initially accessed the PDF because it still had authentication cookies saved from a previous session. After clearing the site's data and cookies, the browser redirected to the sign-in page as expected.
+
+There was no different release observed after the rollout settled. The final checks consistently showed v1.
 
 ## 5. Clean up and submit
 
