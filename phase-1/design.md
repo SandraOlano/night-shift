@@ -49,6 +49,8 @@ becomes visible only when it is complete.
   platform tools expect.
 - AWS: one operation is compared on AWS (for example publishing and reading a
   report). Managed sign-in (Cognito) is considered for user accounts.
+- Amazon Cognito is the token issuer in both environments, so the local
+  API needs Internet access to reach it.
 
 **Who operates what.**
 - Night operator: submits and retries their own team's batches.
@@ -149,7 +151,7 @@ The audit table accepts inserts only.
 | `event_id` | Unique ID of the event |
 | `occurred_at` | Time of the event (UTC) |
 | `team_id` | Team of the batch concerned |
-| `actor` | User ID of the caller, or `system:worker` |
+| `actor` | User ID of the caller, `system:worker`, or `anonymous` when there is no valid token |
 | `action` | One of the actions above |
 | `batch_id` | Batch concerned (its report has the same `team_id` and `batch_id`) |
 | `outcome` | One of the outcomes above |
@@ -584,7 +586,7 @@ Amazon Cognito is the token issuer in both environments (arrows 1, 2 and 5). Use
 | Part of the call | Component |
 |---|---|
 | Caller | The reviewer's client application (browser or script) |
-| HTTPS endpoint | The API: `https://nightshift.local:8443` locally *(decision)*; the public hostname of the load balancer on AWS |
+| HTTPS endpoint | The API: `https://nightshift.local:8443` locally; the public hostname of the load balancer on AWS |
 | Trusted CA | NightShift Local CA, created with OpenSSL, for the local endpoint; a public CA (through Certificate Manager) on AWS |
 | Token issuer | Amazon Cognito |
 | Component that enforces the permission | The API, before it runs the requested action |
@@ -602,13 +604,13 @@ One protected call, step by step (a reviewer reads a report)
 
 **Server identity**
 
-- Local endpoint: `https://nightshift.local:8443`, mapped to the local machine *(decision)*.
+- Local endpoint: `https://nightshift.local:8443`, mapped to the local machine.
 - The private CA is created with OpenSSL: a CA key and a self-signed CA certificate, then a server key and a server certificate signed by that CA. The server certificate lists `nightshift.local` as its name (a Subject Alternative Name).
 
 | What the client checks | How |
 |---|---|
 | Chain | The server certificate is signed by the NightShift Local CA, whose certificate the client already has in its trust store. The CA is not contacted during the connection. |
-| Validity period | Today is between the certificate's "not before" and "not after" dates. Example: 90 days for the server certificate and 1 year for the CA *(decision)*. |
+| Validity period | Today is between the certificate's "not before" and "not after" dates. Example: 90 days for the server certificate and 1 year for the CA. |
 | Hostname | The name the client asked for (`nightshift.local`) is one of the names in the certificate. |
 
 A client that does not trust the CA, or asks for another name, rejects the connection. Private keys never leave their owner and are never committed to Git. On AWS the load balancer uses a certificate from Certificate Manager issued by a public CA that clients already trust.
@@ -624,7 +626,7 @@ OpenID Connect adds "who the user is" on top of OAuth 2.0, which handles "what t
 | 4 | The client exchanges the code at Cognito's token endpoint and receives an ID token and an access token. |
 | 5 | The client sends the access token to the API in the `Authorization` header. |
 
-Roles and teams come from Cognito groups *(decision)*: `operator-team-1` to `operator-team-10`, `reviewer` and `auditor`. The groups appear in the access token as the claim `cognito:groups` (check this in the Cognito documentation). The API takes the team from the group name of a night operator.
+Roles and teams come from Cognito groups: `operator-team-1` to `operator-team-10`, `reviewer` and `auditor`. The groups appear in the access token as the claim `cognito:groups` (check this in the Cognito documentation). The API takes the team from the group name of a night operator.
 
 **Permission enforcement**
 The API enforces permissions. If the token is missing or invalid it answers `401`; if the user is authenticated but the role or team does not allow the action, it answers `403`. Which role may do what is defined in matrix 2.1. Every denied request is recorded as an audit event; when there is no valid token, the actor is recorded as `anonymous`.
@@ -652,7 +654,7 @@ Application Load Balancer, 2 API tasks and 2 worker tasks on ECS Fargate, and on
 | 50 (tens) | 0.014 per second | 2.3 MB, 50,000 rows | None | Baseline |
 | 500 (hundreds) | 0.14 per second | 23 MB, 500,000 rows | None | Baseline |
 | 5,000 (thousands) | 1.4 per second | 230 MB of input data per hour; stored: 500 MB of readings plus 230 MB of original payload | No clear bottleneck under the assumed worker capacity; database performance must be benchmarked | Baseline with more RDS storage; about 266 GB stored per year |
-| 5,000,000 (millions) | 1,400 per second | 230 GB of input data per hour, 500 GB of stored readings | The single MySQL writer, storage and database write throughput; about 64 MB/s of input data | Not feasible as designed: about 140 workers in total and about 266 TB stored per year |
+| 5,000,000 (millions) | 1,400 per second | 230 GB of input data per hour; stored: 500 GB of readings plus 230 GB of original payload | The single MySQL writer, storage and database write throughput; about 64 MB/s of input data | Not feasible as designed: about 140 workers in total and about 266 TB stored per year |
 
 **Baseline against an alternative.** The alternative is S3 + SQS + DynamoDB.
 
@@ -685,3 +687,75 @@ At 100 batches per shift, both options would work. I choose the baseline because
 
 The alternative is approximately $27.99/month cheaper than the Single-AZ baseline at the estimated design workload. Configuration used: region **EU (Spain)**; 1 Application Load Balancer; 1 NAT Gateway; 4 Fargate tasks (2 API and 2 workers), each with **0.25 vCPU and 0.5 GB memory**; RDS for MySQL **db.t4g.small** with **20 GB storage**. Cognito, ECR, Secrets Manager and CloudWatch Logs are not included.
 
+## 5. Acceptance plan
+Each case gives the input, the action, the expected output and the observation I would use to judge the result.
+
+**Test setup.** One test user per team (`operator-team-1` to `operator-team-10`), one `reviewer` and one `auditor`. The client trusts the private CA (`ca.crt`). For the recovery cases the lease is shortened to about 20 seconds and the worker has a test-only pause before its final transaction, so it can be stopped at that point.
+
+### 5.1 Batch results
+
+| ID | Case | Input | Action | Expected output | Observation used to judge |
+|---|---|---|---|---|---|
+| A1 | Threshold example | Night operator of `team-1`. Batch `shift-01` with `r1` 7.9, `r2` 8.0, `r3` 8.1 | `POST` the batch, wait until the state is `published`, then `GET` the report | `202`, then a report for `team-1` / `shift-01`, rule `v1`, with the artifact version, 1 normal, 2 alerts, alert IDs `r2` and `r3` | The report JSON below; one row in `reports`; audit events `stored` and `published` |
+| A2 | Overlapping submissions | `04-multi-5.json`: batch `multi-5` for five teams, one reading each: `team-1` r1 7.9, `team-2` r2 8.0, `team-3` r3 8.1, `team-4` r4 0.0, `team-5` r5 6.4 | Submit the five at the same time (five parallel requests, each with its own team's token), wait until all are `published`, read each report | Five reports under `multi-5`, one per team. Alerts only for `team-2` (`r2`) and `team-3` (`r3`); the other three have 0 alerts | Five `GET` responses with the counts; the query `SELECT COUNT(*) FROM reports WHERE batch_id = 'multi-5'` returns 5; no report contains another team's reading |
+| A3 | Replay of one team's batch | Same `team-2` batch as A2, sent again | `POST` the same batch, then `POST .../retry` | Submit answers `409`; retry answers `200` with the existing report. The report is unchanged and there are still 5 reports | The report before and after is identical (same counts, alert IDs and `published_at`); the count query still returns 5; audit events `duplicate` and `already_published` |
+| A4 | Design workload | `08-multi-100000.json`: 100 batches of 1,000 readings across 10 teams | Submit all batches, in groups of 10, one per team | 100 reports, 100,000 readings stored and 8,026 alerts; all published before 08:00 | SQL counts match the expected totals; all reports are published within the deadline |
+
+Expected report for A1:
+
+```
+{
+  "team_id": "team-1",
+  "batch_id": "shift-01",
+  "rule_version": "v1",
+  "artifact_version": "<version of the runnable artifact>",
+  "counts": {"normal": 1, "alert": 2},
+  "alert_ids": ["r2", "r3"]
+}
+```
+
+### 5.2 Recovery
+
+| ID | Case | Input | Action | Expected output | Observation used to judge |
+|---|---|---|---|---|---|
+| B1 | Interruption before publication, then retry | Batch `shift-01` of `team-1` (as A1) | Submit it. When the state is `processing`, stop the worker at the test pause, before the commit. Retry at once. Wait for the lease to expire. Retry again | After the stop: state `processing`, the report returns `404`, and no rows exist in `readings` or `reports` for the batch. The first retry answers `200` (ignored, lease still valid). The second answers `202`; another worker publishes the batch. In the end there is one correct report: 1 normal, 2 alerts, `r2` and `r3` | The status responses in order; `SELECT COUNT(*) FROM reports WHERE team_id = 'team-1' AND batch_id = 'shift-01'` returns 1 at the end and 0 after the stop; audit events in order: `stored`, `ignored`, `requeued`, `published` |
+| B2 | Report retrievable after worker replacement | The published report of B1 | Remove and recreate the worker container. Then restart the MySQL container | The report is still there and identical | `GET` the report before and after: same JSON; the `reports` row is unchanged (the data is on the MySQL volume, not in the worker) |
+| B3 | Malformed batch | Three batches for `team-1`: one with `vibration_mm_s` of -1.0, one with `"alto"`, one with a repeated `reading_id` | Submit each one, wait, then `GET` its status, its report and send a retry | Each submit answers `202`. Each ends in state `rejected` with a diagnostic that names the broken rule and the `reading_id`, without readings. The report answers `404`. The retry answers `409` | Status JSON with the diagnostic; no rows in `reports` or `readings` for these batches; audit event `rejected` for each |
+
+### 5.3 Access and audit
+
+**Every role-action pair** (the batch is published, and `team-1` is the operator's own team). Each `403` also writes an audit event with outcome `denied`.
+
+| Action | Night operator, own team | Night operator, other team | Reviewer | Auditor |
+|---|---|---|---|---|
+| Submit a batch | `202` | `403` (instead of 404) | `403` | `403` |
+| Retry a batch | `202` or `200` | `403` | `403` | `403` |
+| Check batch status | `200` | `403` | `403` | `200` |
+| Read a report | `200` | `403` | `200` | `200` |
+| Acknowledge a report | `403` | `403` | `201` the first time | `403` |
+| Read audit events | `403` | `403` | `403` | `200` |
+| Read original evidence | `403` | `403` | `403` | `200` |
+
+The unattended worker is not an API caller, so it has no HTTP result: its permissions are covered by B1 to B3.
+
+| ID | Case | Input | Action | Expected output | Observation used to judge |
+|---|---|---|---|---|---|
+| C1 | Role-action pairs | One token per user of the setup | Try every pair of the table above, with `team-1` and `team-2` batches | Exactly the statuses in the table | One status code per attempt compared with the table; one `denied` event per `403` |
+| C2 | Trusted TLS | Client with `ca.crt`, valid token | `curl --cacert ca.crt https://nightshift.local:8443/...` | The TLS connection is established and the API answers as in C1 | Response status |
+| C3 | Untrusted TLS: unknown CA | Client without `ca.crt` | The same request, without `--cacert` | The client rejects the certificate (chain not trusted). No HTTP response | The client's error message; the API log shows no request; no audit event, because the request never reaches the API |
+| C4 | Untrusted TLS: wrong name and expired certificate | Client with `ca.crt` | Ask for `https://127.0.0.1:8443/...`, then start the server with an already expired test certificate and repeat | Both are rejected: name mismatch, then validity period | The client's error messages; no HTTP response |
+| C5 | Missing or invalid token | A request without `Authorization`, and one with a tampered token | `GET` a report in each way | `401` for both | Status code; audit events with outcome `denied` and actor `anonymous` |
+| C6 | Denied sign-off, then authorised | Published report of `team-1` / `shift-01` | The `team-1` operator sends `POST .../ack`; then the reviewer does the same | `403` for the operator; `201` for the reviewer | After the first call, no row in `acknowledgements`. After the second, one row with the reviewer's ID and time. Audit events in order: `denied`, `created` |
+| C7 | Sign-off before publication | A batch still in `received` or `processing` | The reviewer sends `POST .../ack` | `409`; no acknowledgement | No row in `acknowledgements`; audit event `refused` |
+| C8 | Repeated sign-off | The report of C6, already acknowledged | The reviewer sends `POST .../ack` again | `200`; still one acknowledgement | `SELECT COUNT(*) FROM acknowledgements WHERE team_id = 'team-1' AND batch_id = 'shift-01'` returns 1; audit event `repeated` |
+| C9 | What the auditor can see | Auditor token | `GET /audit-events?team_id=team-1&batch_id=shift-01`, `GET .../evidence`, and an attempt to change or delete an event or the evidence | The events of C6 and C8 in order (`stored`, `published`, `denied`, `created`, `repeated`), each with time, team, actor, action, batch, outcome and `evidence_sha256`. The original batch is returned unchanged. Any attempt to change or delete is refused (`403`, or the method does not exist) | The events contain no tokens, passwords or reading values (a search for them finds nothing). The SHA-256 of the evidence returned equals `evidence_sha256` in the events |
+
+## 6. AI use
+
+AIAS Level 3 (AI collaboration).
+
+- **Tool:** Claude (Anthropic), in the claude.ai chat.
+- **What it helped with:** explaining the brief, proposing a GitHub structure, suggesting possible decisions, creating the text diagrams, improving the wording and clarity of the document, and reviewing it for contradictions between sections.
+- **How I checked the result:** I compared each section with the brief, asked for explanations of the suggestions and checked that they were consistent with the project requirements.
+- **What I changed or accepted:** I wrote my own versions of section 1, 2, 4,5 and of 3.1 and 3.2, and my own first versions of 3.3 to 3.6; the final 3.3 to 3.6 were rewritten with Claude to make them consistent, and I reviewed and accepted them. I reviewed the suggestions against the project requirements, checked the calculations and technical decisions, and made the final decisions about what to change or keep. I take responsibility for the final work and have only included content that I have reviewed and understood.
+  
