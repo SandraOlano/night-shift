@@ -34,7 +34,7 @@ Why do AWS CLI and kubectl use different ports on the same laptop? Because they 
 
 | Check | What I observed |
 | --- | --- |
-| Pool invitation policy, guest  and action that made the account ready | The user pool only allows administrators to create users (`InviteOnly: true`). The guest `museum-guest` is enabled and has  `CONFIRMED`. The `admin-set-user-password` command with the `--permanent` option made the account ready to sign in. |
+| Pool invitation policy, guest status and action that made the account ready | The user pool only allows administrators to create users (`InviteOnly: true`). The guest `museum-guest` is enabled and has `CONFIRMED` status. The `admin-set-user-password` command with the `--permanent` option made the account ready to sign in. |
 | Registered client grant, scopes and callback | The Cognito client uses the `code` authorization grant, the `openid` and `email` scopes, and the callback URL `http://127.0.0.1:18080/oauth2/callback`. |
 | Gate readiness and Service types for the gate and catalogue | The `museum-gate` Deployment successfully rolled out with 1 ready replica. Both `museum-gate` and `catalogue` are internal `ClusterIP` Services. The gate exposes port `8080`, while the catalogue exposes port `80`. |
 | Direct PDF request in an empty profile, including the first response and sign-in path | When requesting `/objects/field-card.pdf` from a fresh private browser profile, the browser was redirected to Floci's sign-in page at `http://127.0.0.1:14566/cognito-idp/login`. The original PDF path was preserved in the `state` parameter. |
